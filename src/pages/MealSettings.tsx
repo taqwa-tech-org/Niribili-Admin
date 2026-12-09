@@ -23,6 +23,8 @@ interface MealSetting {
   dinnerPrice: number;
   autoLockHour: number;
   autoLockMinute: number;
+  // 0 = lock on the meal day itself, 1 = lock on the day before the meal
+  autoLockDayOffset: number;
   updatedAt?: string;
 }
 
@@ -33,6 +35,13 @@ const formatTime12h = (hour: number, minute: number): string => {
   const h12 = safeHour % 12 === 0 ? 12 : safeHour % 12;
   return `${String(h12).padStart(2, "0")}:${String(safeMinute).padStart(2, "0")} ${period}`;
 };
+
+const lockDayLabel = (offset: number) =>
+  offset === 1 ? "মিলের আগের দিন" : "মিলের দিন";
+
+// e.g. "মিলের আগের দিন 09:00 PM"
+const describeLock = (offset: number, hour: number, minute: number) =>
+  `${lockDayLabel(offset)} ${formatTime12h(hour, minute)}`;
 
 const formatDateTime = (iso?: string) => {
   if (!iso) return "—";
@@ -59,22 +68,26 @@ const MealSettingsPage = () => {
   const [breakfastPrice, setBreakfastPrice] = useState<number>(40);
   const [lunchPrice, setLunchPrice] = useState<number>(80);
   const [dinnerPrice, setDinnerPrice] = useState<number>(80);
-  const [autoLockHour, setAutoLockHour] = useState<number>(4);
+  const [autoLockHour, setAutoLockHour] = useState<number>(21);
   const [autoLockMinute, setAutoLockMinute] = useState<number>(0);
+  const [autoLockDayOffset, setAutoLockDayOffset] = useState<number>(1);
+
+  const applySettings = (data: MealSetting) => {
+    setOriginal(data);
+    setBreakfastPrice(data.breakfastPrice);
+    setLunchPrice(data.lunchPrice);
+    setDinnerPrice(data.dinnerPrice);
+    setAutoLockHour(data.autoLockHour);
+    setAutoLockMinute(data.autoLockMinute);
+    setAutoLockDayOffset(data.autoLockDayOffset ?? 1);
+  };
 
   const fetchSettings = async () => {
     try {
       setLoading(true);
       const res = await axiosSecure.get("/meal-settings");
       const data: MealSetting = res.data?.data;
-      if (data) {
-        setOriginal(data);
-        setBreakfastPrice(data.breakfastPrice);
-        setLunchPrice(data.lunchPrice);
-        setDinnerPrice(data.dinnerPrice);
-        setAutoLockHour(data.autoLockHour);
-        setAutoLockMinute(data.autoLockMinute);
-      }
+      if (data) applySettings(data);
     } catch (err: any) {
       Swal.fire(
         "ত্রুটি",
@@ -91,24 +104,25 @@ const MealSettingsPage = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const isLockDirty =
+    !!original &&
+    (original.autoLockHour !== autoLockHour ||
+      original.autoLockMinute !== autoLockMinute ||
+      (original.autoLockDayOffset ?? 1) !== autoLockDayOffset);
+
   const isDirty = useMemo(() => {
     if (!original) return false;
     return (
       original.breakfastPrice !== breakfastPrice ||
       original.lunchPrice !== lunchPrice ||
       original.dinnerPrice !== dinnerPrice ||
-      original.autoLockHour !== autoLockHour ||
-      original.autoLockMinute !== autoLockMinute
+      isLockDirty
     );
-  }, [original, breakfastPrice, lunchPrice, dinnerPrice, autoLockHour, autoLockMinute]);
+  }, [original, breakfastPrice, lunchPrice, dinnerPrice, isLockDirty]);
 
   const handleReset = () => {
     if (!original) return;
-    setBreakfastPrice(original.breakfastPrice);
-    setLunchPrice(original.lunchPrice);
-    setDinnerPrice(original.dinnerPrice);
-    setAutoLockHour(original.autoLockHour);
-    setAutoLockMinute(original.autoLockMinute);
+    applySettings(original);
   };
 
   const validate = (): string | null => {
@@ -152,7 +166,15 @@ const MealSettingsPage = () => {
           <div><b>সকাল:</b> ৳${breakfastPrice}</div>
           <div><b>দুপুর:</b> ৳${lunchPrice}</div>
           <div><b>রাত:</b> ৳${dinnerPrice}</div>
-          <div><b>অটো-লক টাইম:</b> ${formatTime12h(autoLockHour, autoLockMinute)} (মিলের দিন)</div>
+          <div><b>অটো-লক:</b> ${describeLock(autoLockDayOffset, autoLockHour, autoLockMinute)}</div>
+          ${
+            isLockDirty
+              ? `<div style="margin-top:10px;font-size:13px;color:#b45309">
+                   নতুন নিয়মে যেসব দিনের লক টাইম ইতিমধ্যে পার হয়ে গেছে, সেগুলোর অপেক্ষমাণ (pending)
+                   অর্ডার ১ মিনিটের মধ্যে অটো-লক হবে এবং ওয়ালেট থেকে টাকা কাটা হবে।
+                 </div>`
+              : ""
+          }
         </div>
       `,
       icon: "question",
@@ -171,16 +193,10 @@ const MealSettingsPage = () => {
         dinnerPrice,
         autoLockHour,
         autoLockMinute,
+        autoLockDayOffset,
       });
       const data: MealSetting = res.data?.data;
-      if (data) {
-        setOriginal(data);
-        setBreakfastPrice(data.breakfastPrice);
-        setLunchPrice(data.lunchPrice);
-        setDinnerPrice(data.dinnerPrice);
-        setAutoLockHour(data.autoLockHour);
-        setAutoLockMinute(data.autoLockMinute);
-      }
+      if (data) applySettings(data);
 
       Swal.fire({
         position: "top-end",
@@ -209,6 +225,11 @@ const MealSettingsPage = () => {
   }
 
   const lockDisplay = formatTime12h(autoLockHour, autoLockMinute);
+  const lockFull = describeLock(autoLockDayOffset, autoLockHour, autoLockMinute);
+  // Same-day lock at noon or later leaves the meal day open after breakfast /
+  // lunch are already served — almost always a mistake (usually "previous day"
+  // was meant).
+  const sameDayLateWarning = autoLockDayOffset === 0 && autoLockHour >= 12;
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto px-2 md:px-4 py-4">
@@ -251,9 +272,9 @@ const MealSettingsPage = () => {
         <div className="text-sm text-muted-foreground leading-relaxed">
           <p className="text-foreground font-semibold mb-1">কীভাবে কাজ করে?</p>
           <p>
-            যেকোনো দিনের মিল সেই দিন{" "}
-            <span className="text-primary font-bold">{lockDisplay}</span>{" "}
-            টায় স্বয়ংক্রিয়ভাবে লক হয়ে যাবে (Bangladesh Time)। এর আগে পর্যন্ত
+            যেকোনো দিনের মিল{" "}
+            <span className="text-primary font-bold">{lockFull}</span>{" "}
+            -এ স্বয়ংক্রিয়ভাবে লক হয়ে যাবে (Bangladesh Time)। এর আগে পর্যন্ত
             ব্যবহারকারী ঐ দিনের মিল অর্ডার বা পরিবর্তন করতে পারবে। লক হওয়ার পর
             ওয়ালেট থেকে টাকা কেটে নেওয়া হবে এবং আর পরিবর্তন করা যাবে না। আপনি
             যেকোনো সময় এই অটো-লক টাইম পরিবর্তন করতে পারবেন।
@@ -390,8 +411,49 @@ const MealSettingsPage = () => {
           <div>
             <h2 className="text-lg font-bold">অটো-লক টাইম</h2>
             <p className="text-xs text-muted-foreground">
-              মিলের দিন এই সময়ে মিল অটো-লক হবে (Bangladesh Time)
+              কোন দিন এবং কয়টায় মিল অটো-লক হবে (Bangladesh Time)
             </p>
+          </div>
+        </div>
+
+        {/* Lock day */}
+        <div className="mb-5">
+          <label className="text-xs font-bold text-muted-foreground mb-2 block">
+            কোন দিন লক হবে?
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {[
+              {
+                value: 1,
+                title: "মিলের আগের দিন",
+                hint: "যেমন: ১০ তারিখের মিল ৯ তারিখ রাতে লক হবে",
+              },
+              {
+                value: 0,
+                title: "মিলের দিন",
+                hint: "যেমন: ১০ তারিখের মিল ১০ তারিখ ভোরে লক হবে",
+              },
+            ].map((opt) => {
+              const active = autoLockDayOffset === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setAutoLockDayOffset(opt.value)}
+                  className={`text-left rounded-2xl border p-4 transition-all ${
+                    active
+                      ? "border-primary bg-primary/10 ring-2 ring-primary/30"
+                      : "border-border bg-card hover:border-primary/50"
+                  }`}
+                >
+                  <p className={`font-bold text-sm ${active ? "text-primary" : ""}`}>
+                    {active ? "● " : "○ "}
+                    {opt.title}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground mt-1">{opt.hint}</p>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -410,7 +472,7 @@ const MealSettingsPage = () => {
               onChange={(e) => setAutoLockHour(Number(e.target.value))}
             />
             <p className="text-[11px] text-muted-foreground mt-1">
-              উদাহরণ: ভোর ৪টা = ৪, সকাল ৫টা = ৫
+              উদাহরণ: রাত ৯টা = ২১, রাত ১০টা = ২২, ভোর ৪টা = ৪
             </p>
           </div>
 
@@ -441,10 +503,19 @@ const MealSettingsPage = () => {
               {lockDisplay}
             </p>
             <p className="text-[11px] text-muted-foreground mt-1">
-              মিলের দিন এই সময়ে মিল অটো-লক হবে; এর আগে পর্যন্ত অর্ডার করা যাবে
+              {lockDayLabel(autoLockDayOffset)} এই সময়ে মিল অটো-লক হবে; এর আগে
+              পর্যন্ত অর্ডার করা যাবে
             </p>
           </div>
         </div>
+
+        {sameDayLateWarning && (
+          <div className="mt-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-700 dark:text-amber-400">
+            ⚠️ "মিলের দিন" {lockDisplay} বেছে নিলে ঐ দিনের সকাল/দুপুরের খাবার
+            হয়ে যাওয়ার পরেও ঐ দিনের মিল অর্ডার দেওয়া যাবে। আগের রাতে লক করতে
+            চাইলে উপরে <b>"মিলের আগের দিন"</b> সিলেক্ট করুন।
+          </div>
+        )}
 
         {/* Quick presets */}
         <div className="mt-5">
@@ -453,18 +524,23 @@ const MealSettingsPage = () => {
           </p>
           <div className="flex flex-wrap gap-2">
             {[
-              { label: "ভোর ৩:০০", h: 3, m: 0 },
-              { label: "ভোর ৩:৩০", h: 3, m: 30 },
-              { label: "ভোর ৪:০০", h: 4, m: 0 },
-              { label: "ভোর ৪:৩০", h: 4, m: 30 },
-              { label: "ভোর ৫:০০", h: 5, m: 0 },
+              { label: "আগের দিন রাত ৮:০০", d: 1, h: 20, m: 0 },
+              { label: "আগের দিন রাত ৯:০০", d: 1, h: 21, m: 0 },
+              { label: "আগের দিন রাত ১০:০০", d: 1, h: 22, m: 0 },
+              { label: "আগের দিন রাত ১১:০০", d: 1, h: 23, m: 0 },
+              { label: "মিলের দিন ভোর ৪:০০", d: 0, h: 4, m: 0 },
+              { label: "মিলের দিন ভোর ৫:০০", d: 0, h: 5, m: 0 },
             ].map((p) => {
-              const active = autoLockHour === p.h && autoLockMinute === p.m;
+              const active =
+                autoLockDayOffset === p.d &&
+                autoLockHour === p.h &&
+                autoLockMinute === p.m;
               return (
                 <button
                   key={p.label}
                   type="button"
                   onClick={() => {
+                    setAutoLockDayOffset(p.d);
                     setAutoLockHour(p.h);
                     setAutoLockMinute(p.m);
                   }}
